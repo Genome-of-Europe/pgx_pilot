@@ -32,14 +32,20 @@ def main() -> None:
     parser.add_argument("output", help="Output map file path")
     args = parser.parse_args()
 
+    with VCF(args.input) as vcf:
+        seqnames = list(vcf.seqnames)
+    has_chr = any(seq.startswith("chr") for seq in seqnames)
+
     with open(args.output, "w") as f:
-        has_chr = check_for_chr(args.input)
         if not has_chr:
             # Map Ensembl numerals to UCSC 'chr' prefix
             for i in range(1, 23):
                 f.write(f"{i}\tchr{i}\n")
             f.write("X\tchrX\n")
             f.write("Y\tchrY\n")
+            f.write("MT\tchrM\n")
+        elif "MT" in seqnames and "chrM" not in seqnames:
+            # Mixed UCSC autosomes/sex chromosomes with Ensembl MT contig
             f.write("MT\tchrM\n")
         else:
             # No-op (empty map file signals bcftools no renaming is necessary)

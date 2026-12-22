@@ -19,12 +19,29 @@ QC_TAG_ARGS = " ".join(
     f"--{k} {QC[k]}" for k in SITE_QC_KEYS if QC.get(k) is not None
 )
 
+def _to_ensembl_regions(regions: str) -> str:
+    """Convert UCSC-style region strings to Ensembl contig names (no 'chr', chrM->MT)."""
+    if not regions:
+        return ""
+    converted = []
+    for part in regions.split(","):
+        token = part.strip()
+        if token.startswith("chrM"):
+            token = "MT" + token[4:]
+        elif token.startswith("chr"):
+            token = token[3:]
+        converted.append(token)
+    return ",".join(converted)
+
+
 REGIONS = config.get("regions", "")
 F_REGIONS = "" if not REGIONS else f"-r {REGIONS}"
+F_REGIONS_ENSEMBL = "" if not REGIONS else f"-r {_to_ensembl_regions(REGIONS)}"
 
 # --- Compression/Decompression Threads ---
 READ_THREADS = config.get("read_thread", 1)
 WRITE_THREADS = config.get("write_thread", 2)
+PIPELINE_THREADS = max(1, READ_THREADS + WRITE_THREADS)
 F_READ_THREADS = f"--threads {READ_THREADS}"
 F_WRITE_THREADS = f"--threads {WRITE_THREADS}"
 
@@ -33,7 +50,12 @@ TMP_O = config.get("tmp_vcf_O", "b1")
 TMP_EXT = vcf_format_from_output_type(TMP_O)
 OUT_O = config.get("out_vcf_O", "z4")
 OUT_EXT = vcf_format_from_output_type(OUT_O)
-F_WRITE_INDEX = "--write-index=tbi" if OUT_EXT == "vcf.gz" else "--write-index"
+if OUT_EXT == "vcf":
+    F_WRITE_INDEX = ""
+elif OUT_EXT == "vcf.gz":
+    F_WRITE_INDEX = "--write-index=tbi"
+else:
+    F_WRITE_INDEX = "--write-index"
 
 # --- Intermediate Output Handling ---
 KEEP_INTERMEDIATE = config.get("keep_intermediate", False)
@@ -70,6 +92,7 @@ def add_log(cmd: str) -> str:
 # --- Global Bash Helper for Temporary BCF Output ---
 shell.prefix(
     """
+    set -euo pipefail
     write_tmp_vcf(){{
         bcftools view -o "$1" -O {TMP_O} {F_WRITE_THREADS} {F_WRITE_TMP_INDEX}
     }}
@@ -124,17 +147,18 @@ rule select_regions:
         chr_rename_map=tmp("chr_rename_map.txt")
     output: vcf=intermediate(tmp_vcf("01_selected"))
     log: log_path("01_selected")
+    threads: PIPELINE_THREADS
     shell: add_log("""
-        bcftools view {F_READ_THREADS} {F_REGIONS} {input.vcf} -Ou |
-        {{
-            # If the map file is not empty, rename chromosomes
-            if [ -s {input.chr_rename_map} ]; then
-                bcftools annotate --rename-chrs {input.chr_rename_map} -Ou
+        if [ -s {input.chr_rename_map} ]; then
+            if grep -q $'^1\tchr1$' {input.chr_rename_map}; then
+                bcftools view {F_READ_THREADS} {F_REGIONS_ENSEMBL} {input.vcf} -Ou
             else
-                # If empty, pass the stream through unmodified
-                cat
-            fi
-        }} |
+                bcftools view {F_READ_THREADS} {F_REGIONS} {input.vcf} -Ou
+            fi |
+            bcftools annotate --rename-chrs {input.chr_rename_map} -Ou
+        else
+            bcftools view {F_READ_THREADS} {F_REGIONS} {input.vcf} -Ou
+        fi |
         bcftools view -t {CANONICAL_CHRS} -Ou |
         write_tmp_vcf {output.vcf}
     """)
@@ -145,10 +169,11 @@ rule normalize_and_split:
         ref=resource("hg38.fa")
     output: vcf=intermediate(tmp_vcf("02_normalized"))
     log: log_path("02_normalized")
+    threads: PIPELINE_THREADS
     shell: add_log("""
         bcftools norm {F_READ_THREADS} --force -m -any --check-ref eC -f {input.ref} -Ou {input.vcf} |
         bcftools annotate -x ID -I +'%CHROM:%POS:%REF:%ALT' -Ou |
-        bcftools view {F_READ_THREADS} -e 'ALT="*"' -Ou |
+        bcftools view -e 'ALT="*"' -Ou |
         bcftools norm --rm-dup exact -Ou |
         write_tmp_vcf {output.vcf}
     """)
@@ -170,6 +195,7 @@ rule annotate_raw_vcf:
     output:
         vcf=intermediate(tmp_vcf("03_raw_stats"))
     log: log_path("03_raw_stats")
+    threads: PIPELINE_THREADS
     shell: add_log("""
         bcftools view {F_READ_THREADS} {input.vcf} -Ou |
         bcftools +fill-tags -Ou -- -S {input.groups} -t AC,AN,AF,AC_Het,AC_Hom,AC_Hemi,MAF |
@@ -182,6 +208,7 @@ rule genotype_masking:
     output:
         vcf=intermediate(tmp_vcf("04_masked"))
     log: log_path("04_masked")
+    threads: PIPELINE_THREADS
     params:
         min_gq=QC["min_gq"],
         min_dp=QC["min_dp"],
@@ -214,6 +241,7 @@ rule fix_ploidy:
     output:
         vcf=intermediate(tmp_vcf("05_ploidy_fixed"))
     log: log_path("05_ploidy_fixed")
+    threads: PIPELINE_THREADS
     shell: add_log("""
         males_file=$(mktemp)
         trap 'rm -f "$males_file"' EXIT
@@ -242,6 +270,7 @@ rule variant_qc_tagging:
     output:
         vcf=full_sample_data_path
     log: expand(log_path("{prefix}_07_variant_qc_tagging"), prefix=PREFIX)
+    threads: PIPELINE_THREADS
     params:
         qc_args=QC_TAG_ARGS
     shell: add_log("""
@@ -257,11 +286,11 @@ rule create_sites_vcf:
         all_sites=all_sites_path,
         pass_sites=pass_sites_path
     log: expand(log_path("{prefix}_08_sites"), prefix=PREFIX)
+    threads: PIPELINE_THREADS
     shell: add_log("""
         bcftools view {F_READ_THREADS} {input.in_vcf} -G -Ou |
-        tee >(bcftools view {F_WRITE_THREADS} -O{OUT_O} -o {output.all_sites} {F_WRITE_INDEX}) |
-        bcftools view {F_WRITE_THREADS} -O{OUT_O} -o {output.pass_sites} -i 'INFO/QC_STATUS="PASS"' {F_WRITE_INDEX}
-        wait
+        bcftools view {F_WRITE_THREADS} -O{OUT_O} -o {output.all_sites} {F_WRITE_INDEX}
+        bcftools view {F_WRITE_THREADS} -i 'INFO/QC_STATUS="PASS"' -O{OUT_O} -o {output.pass_sites} {F_WRITE_INDEX} {output.all_sites}
     """)
 
 onsuccess:

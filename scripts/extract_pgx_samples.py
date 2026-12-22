@@ -40,7 +40,9 @@ def extract_sample_dfs(
             raise FileNotFoundError(f"No data.tsv found in '{zip_path}'.")
 
         with zip_ref.open(tsv_path) as tsv_file:
-            df = pd.read_csv(io.StringIO(tsv_file.read().decode("utf-8")), sep="\t")
+            df = pd.read_csv(
+                io.StringIO(tsv_file.read().decode("utf-8")), sep="\t", dtype=str
+            )
 
     # Standardize sample column name
     if "Sample" not in df.columns and "Unnamed: 0" in df.columns:
@@ -67,12 +69,14 @@ def extract_sample_dfs(
                 function = pypgx.get_function(gene, allele_clean)
             except Exception:
                 function = "Unknown"
-            allele_rows.append({
-                "Sample": sample,
-                "Gene": gene,
-                "Allele": allele_clean,
-                "Function": function,
-            })
+            allele_rows.append(
+                {
+                    "Sample": sample,
+                    "Gene": gene,
+                    "Allele": allele_clean,
+                    "Function": function,
+                }
+            )
 
     df_alleles = pd.DataFrame(
         allele_rows,
@@ -87,12 +91,14 @@ def extract_sample_dfs(
         genotype = None if pd.isna(gt) else str(gt)
         ph = row.get("Phenotype")
         phenotype = None if pd.isna(ph) else str(ph)
-        genotype_rows.append({
-            "Sample": sample,
-            "Gene": gene,
-            "Genotype": genotype,
-            "Phenotype": phenotype,
-        })
+        genotype_rows.append(
+            {
+                "Sample": sample,
+                "Gene": gene,
+                "Genotype": genotype,
+                "Phenotype": phenotype,
+            }
+        )
 
     df_genotypes = pd.DataFrame(
         genotype_rows,
@@ -105,11 +111,13 @@ def extract_sample_dfs(
         sample = str(row["Sample"])
         ph = row.get("Phenotype")
         phenotype = None if pd.isna(ph) else str(ph)
-        phenotype_rows.append({
-            "Sample": sample,
-            "Gene": gene,
-            "Phenotype": phenotype,
-        })
+        phenotype_rows.append(
+            {
+                "Sample": sample,
+                "Gene": gene,
+                "Phenotype": phenotype,
+            }
+        )
 
     df_phenotypes = pd.DataFrame(
         phenotype_rows,

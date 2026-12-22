@@ -1,29 +1,35 @@
 # ft: python
-import glob
-import pandas as pd
 import os
-import zipfile
-import io
-import csv
+import pandas as pd
 
 # Load config
 configfile: "config.yaml"
 
-PYPGX_VERSION = "0.27.0"
+from importlib.metadata import PackageNotFoundError, version as pkg_version
 
-# Read genes from the BED file specified in the config
+try:
+    PYPGX_VERSION = pkg_version("pypgx")
+except PackageNotFoundError:
+    PYPGX_VERSION = "0.27.0"
+
+RESULTS_DIR = config.get("results_dir", "results")
+TEMP_DIR = f"{RESULTS_DIR}/temp"
+PGX_DIR = f"{RESULTS_DIR}/pgx"
+SCRIPTS_DIR = f"{workflow.basedir}/scripts"
+
+# Read genes from the target gene list specified in the config
 bed_file_path = config["target_genes"]
 with open(bed_file_path) as f:
     GENES = sorted(list(set([line.strip() for line in f if line.strip()])))
 
 rule all:
     input:
-        "results/pgx/merged_alleles.csv",
-        "results/pgx/merged_genotypes.csv",
-        "results/pgx/merged_phenotypes.csv",
-        "results/pgx/merged_sample_alleles.csv",
-        "results/pgx/merged_sample_genotypes.csv",
-        "results/pgx/merged_sample_phenotypes.csv"
+        f"{PGX_DIR}/merged_alleles.csv",
+        f"{PGX_DIR}/merged_genotypes.csv",
+        f"{PGX_DIR}/merged_phenotypes.csv",
+        f"{PGX_DIR}/merged_sample_alleles.csv",
+        f"{PGX_DIR}/merged_sample_genotypes.csv",
+        f"{PGX_DIR}/merged_sample_phenotypes.csv"
 
 rule download_bundle:
     output:
@@ -32,15 +38,19 @@ rule download_bundle:
         url=f"https://github.com/sbslee/pypgx-bundle/archive/refs/tags/{PYPGX_VERSION}.tar.gz"
     shell:
         """
-        rm -rf {output} && mkdir -p {output}
-        curl -sSL --retry 3 {params.url} | tar -xz -C {output} --strip-components=1
+        mkdir -p "$(dirname {output})"
+        tmp_dir=$(mktemp -d -p "$(dirname {output})" .pypgx-bundle.XXXXXX)
+        trap 'rm -rf "$tmp_dir"' EXIT
+        curl -sSL --retry 3 {params.url} | tar -xz -C "$tmp_dir" --strip-components=1
+        rm -rf {output}
+        mv "$tmp_dir" {output}
         """
 
 rule generate_groups:
     input: samples=config["sample_info"]
-    output: "results/temp/pgx_groups.txt"
+    output: f"{TEMP_DIR}/pgx_groups.txt"
     shell:
-        "python scripts/generate_groups.py {input.samples} {output}"
+        "python {SCRIPTS_DIR}/generate_groups.py {input.samples} {output}"
 
 rule create_target_bed:
     input:
@@ -48,14 +58,13 @@ rule create_target_bed:
         genes=config["target_genes"],
         bundle=rules.download_bundle.output
     output:
-        bed="results/temp/target_regions.bed"
+        bed=f"{TEMP_DIR}/target_regions.bed"
     run:
         from cyvcf2 import VCF
         import subprocess
 
-        vcf = VCF(str(input.vcf))
-        has_chr = any(seq.startswith("chr") for seq in vcf.seqnames)
-        vcf.close()
+        with VCF(str(input.vcf)) as vcf:
+            has_chr = any(seq.startswith("chr") for seq in vcf.seqnames)
 
         with open(str(input.genes)) as f:
             genes = [line.strip() for line in f if line.strip()]
@@ -78,14 +87,14 @@ rule extract_target_genes:
         vcf=config["input_vcf"],
         bed=rules.create_target_bed.output.bed
     output:
-        vcf=temp("results/temp/target_genes_raw.vcf.gz")
+        vcf=temp(f"{TEMP_DIR}/target_genes_raw.vcf.gz")
     threads: 2
     shell:
         """
         bcftools view --threads {threads} -R {input.bed} -Ou {input.vcf} |
-        bcftools norm --threads {threads} --force -m -any -a --check-ref C -Ou |
-        bcftools view --threads {threads} -e 'ALT="*"' -Ou |
-        bcftools norm --threads {threads} --rm-dup exact -Ou |
+        bcftools norm --force -m -any -a --check-ref C -Ou |
+        bcftools view -e 'ALT="*"' -Ou |
+        bcftools norm --rm-dup exact -Ou |
         bcftools +setGT --threads {threads} -O z -o {output.vcf} -- -t . -n c:'./.'
         """
 
@@ -93,30 +102,31 @@ rule format_vcf_for_pypgx:
     input:
         vcf=rules.extract_target_genes.output.vcf
     output:
-        vcf="results/temp/preprocessed_for_pypgx.vcf.gz",
-        tbi="results/temp/preprocessed_for_pypgx.vcf.gz.tbi"
+        vcf=f"{TEMP_DIR}/preprocessed_for_pypgx.vcf.gz",
+        tbi=f"{TEMP_DIR}/preprocessed_for_pypgx.vcf.gz.tbi"
     threads: 2
     shell:
         """
         # Workaround: PyPGX run-ngs-pipeline crashes on bcftools-normalized VCF files
-        # when it encounters comma-separated missing values in the format fields 
+        # when it encounters comma-separated missing values in the format fields
         # (e.g. AD=".,." for masked/missing genotypes). This cyvcf2 script normalizes any
         # all-missing AD vector to a single "." using HTSlib vector-end encoding.
-        python scripts/preprocess_vcf_for_pypgx.py {input.vcf} {output.vcf}
+        python {SCRIPTS_DIR}/preprocess_vcf_for_pypgx.py {input.vcf} {output.vcf}
         bcftools index --threads {threads} -t {output.vcf}
         """
 
 rule run_pypgx:
     input:
-        vcf="results/temp/preprocessed_for_pypgx.vcf.gz",
-        tbi="results/temp/preprocessed_for_pypgx.vcf.gz.tbi",
+        vcf=f"{TEMP_DIR}/preprocessed_for_pypgx.vcf.gz",
+        tbi=f"{TEMP_DIR}/preprocessed_for_pypgx.vcf.gz.tbi",
         bundle=rules.download_bundle.output
     output:
-        "results/pgx/{gene}/results.zip"
+        f"{PGX_DIR}/{{gene}}/results.zip"
     threads: 1
     shell:
         """
         export PYPGX_BUNDLE={input.bundle}
+        export JAVA_TOOL_OPTIONS="-XX:ActiveProcessorCount={threads}"
         pypgx run-ngs-pipeline \
             --assembly GRCh38 \
             --variants {input.vcf} \
@@ -129,14 +139,14 @@ rule run_pypgx:
 
 rule extract_sample_pgx_data:
     input:
-        zip="results/pgx/{gene}/results.zip"
+        zip=f"{PGX_DIR}/{{gene}}/results.zip"
     output:
-        alleles="results/pgx/samples/{gene}_alleles.csv",
-        genotypes="results/pgx/samples/{gene}_genotypes.csv",
-        phenotypes="results/pgx/samples/{gene}_phenotypes.csv"
+        alleles=f"{PGX_DIR}/samples/{{gene}}_alleles.csv",
+        genotypes=f"{PGX_DIR}/samples/{{gene}}_genotypes.csv",
+        phenotypes=f"{PGX_DIR}/samples/{{gene}}_phenotypes.csv"
     shell:
         """
-        python scripts/extract_pgx_samples.py \
+        python {SCRIPTS_DIR}/extract_pgx_samples.py \
             --zip {input.zip} \
             --gene {wildcards.gene} \
             --out-alleles {output.alleles} \
@@ -146,17 +156,17 @@ rule extract_sample_pgx_data:
 
 rule calculate_stratified_af:
     input:
-        alleles="results/pgx/samples/{gene}_alleles.csv",
-        genotypes="results/pgx/samples/{gene}_genotypes.csv",
-        phenotypes="results/pgx/samples/{gene}_phenotypes.csv",
-        groups="results/temp/pgx_groups.txt"
+        alleles=f"{PGX_DIR}/samples/{{gene}}_alleles.csv",
+        genotypes=f"{PGX_DIR}/samples/{{gene}}_genotypes.csv",
+        phenotypes=f"{PGX_DIR}/samples/{{gene}}_phenotypes.csv",
+        groups=f"{TEMP_DIR}/pgx_groups.txt"
     output:
-        alleles="results/pgx/af/{gene}_alleles.csv",
-        genotypes="results/pgx/af/{gene}_genotypes.csv",
-        phenotypes="results/pgx/af/{gene}_phenotypes.csv"
+        alleles=f"{PGX_DIR}/af/{{gene}}_alleles.csv",
+        genotypes=f"{PGX_DIR}/af/{{gene}}_genotypes.csv",
+        phenotypes=f"{PGX_DIR}/af/{{gene}}_phenotypes.csv"
     shell:
         """
-        python scripts/calculate_pgx_stats.py \
+        python {SCRIPTS_DIR}/calculate_pgx_stats.py \
             --sample-alleles {input.alleles} \
             --sample-genotypes {input.genotypes} \
             --sample-phenotypes {input.phenotypes} \
@@ -167,56 +177,50 @@ rule calculate_stratified_af:
             --out-phenotypes {output.phenotypes}
         """
 
+def _merge_csvs(inputs, output_path: str, stage: str, dtype=None) -> None:
+    """Validate non-empty per-gene CSV files and concatenate them."""
+    for f in inputs:
+        if not os.path.exists(f) or os.path.getsize(f) == 0:
+            raise ValueError(
+                f"Corrupt or empty file detected: '{f}'. Upstream {stage} failed."
+            )
+    pd.concat([pd.read_csv(f, dtype=dtype) for f in inputs]).to_csv(
+        output_path, index=False
+    )
+
+
 rule merge_alleles:
-    input: expand("results/pgx/af/{gene}_alleles.csv", gene=GENES)
-    output: "results/pgx/merged_alleles.csv"
+    input: expand(f"{PGX_DIR}/af/{{gene}}_alleles.csv", gene=GENES)
+    output: f"{PGX_DIR}/merged_alleles.csv"
     run:
-        for f in input:
-            if not os.path.exists(f) or os.path.getsize(f) == 0:
-                raise ValueError(f"Corrupt or empty file detected: '{f}'. Upstream calculation failed.")
-        pd.concat([pd.read_csv(f) for f in input]).to_csv(output[0], index=False)
+        _merge_csvs(input, output[0], "calculation")
 
 rule merge_genotypes:
-    input: expand("results/pgx/af/{gene}_genotypes.csv", gene=GENES)
-    output: "results/pgx/merged_genotypes.csv"
+    input: expand(f"{PGX_DIR}/af/{{gene}}_genotypes.csv", gene=GENES)
+    output: f"{PGX_DIR}/merged_genotypes.csv"
     run:
-        for f in input:
-            if not os.path.exists(f) or os.path.getsize(f) == 0:
-                raise ValueError(f"Corrupt or empty file detected: '{f}'. Upstream calculation failed.")
-        pd.concat([pd.read_csv(f) for f in input]).to_csv(output[0], index=False)
+        _merge_csvs(input, output[0], "calculation")
 
 rule merge_phenotypes:
-    input: expand("results/pgx/af/{gene}_phenotypes.csv", gene=GENES)
-    output: "results/pgx/merged_phenotypes.csv"
+    input: expand(f"{PGX_DIR}/af/{{gene}}_phenotypes.csv", gene=GENES)
+    output: f"{PGX_DIR}/merged_phenotypes.csv"
     run:
-        for f in input:
-            if not os.path.exists(f) or os.path.getsize(f) == 0:
-                raise ValueError(f"Corrupt or empty file detected: '{f}'. Upstream calculation failed.")
-        pd.concat([pd.read_csv(f) for f in input]).to_csv(output[0], index=False)
+        _merge_csvs(input, output[0], "calculation")
 
 rule merge_sample_alleles:
-    input: expand("results/pgx/samples/{gene}_alleles.csv", gene=GENES)
-    output: "results/pgx/merged_sample_alleles.csv"
+    input: expand(f"{PGX_DIR}/samples/{{gene}}_alleles.csv", gene=GENES)
+    output: f"{PGX_DIR}/merged_sample_alleles.csv"
     run:
-        for f in input:
-            if not os.path.exists(f) or os.path.getsize(f) == 0:
-                raise ValueError(f"Corrupt or empty file detected: '{f}'. Upstream extraction failed.")
-        pd.concat([pd.read_csv(f, dtype=str) for f in input]).to_csv(output[0], index=False)
+        _merge_csvs(input, output[0], "extraction", dtype=str)
 
 rule merge_sample_genotypes:
-    input: expand("results/pgx/samples/{gene}_genotypes.csv", gene=GENES)
-    output: "results/pgx/merged_sample_genotypes.csv"
+    input: expand(f"{PGX_DIR}/samples/{{gene}}_genotypes.csv", gene=GENES)
+    output: f"{PGX_DIR}/merged_sample_genotypes.csv"
     run:
-        for f in input:
-            if not os.path.exists(f) or os.path.getsize(f) == 0:
-                raise ValueError(f"Corrupt or empty file detected: '{f}'. Upstream extraction failed.")
-        pd.concat([pd.read_csv(f, dtype=str) for f in input]).to_csv(output[0], index=False)
+        _merge_csvs(input, output[0], "extraction", dtype=str)
 
 rule merge_sample_phenotypes:
-    input: expand("results/pgx/samples/{gene}_phenotypes.csv", gene=GENES)
-    output: "results/pgx/merged_sample_phenotypes.csv"
+    input: expand(f"{PGX_DIR}/samples/{{gene}}_phenotypes.csv", gene=GENES)
+    output: f"{PGX_DIR}/merged_sample_phenotypes.csv"
     run:
-        for f in input:
-            if not os.path.exists(f) or os.path.getsize(f) == 0:
-                raise ValueError(f"Corrupt or empty file detected: '{f}'. Upstream extraction failed.")
-        pd.concat([pd.read_csv(f, dtype=str) for f in input]).to_csv(output[0], index=False)
+        _merge_csvs(input, output[0], "extraction", dtype=str)

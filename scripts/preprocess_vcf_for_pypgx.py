@@ -29,31 +29,33 @@ def preprocess_vcf_for_pypgx(input_vcf: str, output_vcf: str) -> None:
     vcf = VCF(input_vcf)
     writer = Writer(output_vcf, vcf)
 
-    has_ad = "AD" in vcf
+    try:
+        has_ad = "AD" in vcf
 
-    for variant in vcf:
-        if has_ad:
-            try:
-                ad = variant.format("AD")
-            except KeyError:
-                ad = None
+        for variant in vcf:
+            if has_ad:
+                try:
+                    ad = variant.format("AD")
+                except KeyError:
+                    ad = None
 
-            if ad is not None:
-                if ad.ndim == 1:
-                    ad = ad.reshape(1, -1)
-                # Detect rows where any element is missing. PyPGX's underlying fuc
-                # parser attempts int(x) on comma-separated values and crashes with
-                # ValueError on '.' (e.g., AD='.,.' or AD='.,12'). Sanitizing any
-                # vector with missing values to a single '.' ensures seamless execution.
-                has_missing = np.any(ad == BCF_INT32_MISSING, axis=1)
-                if has_missing.any():
-                    ad[has_missing, 0] = BCF_INT32_MISSING
-                    ad[has_missing, 1:] = BCF_INT32_VECTOR_END
-                    variant.set_format("AD", ad)
-        writer.write_record(variant)
-
-    writer.close()
-    vcf.close()
+                if ad is not None:
+                    if ad.ndim == 1:
+                        ad = ad.reshape(1, -1)
+                    # Detect rows where any element is missing. PyPGX's underlying fuc
+                    # parser attempts int(x) on comma-separated values and crashes with
+                    # ValueError on '.' (e.g., AD='.,.' or AD='.,12'). Sanitizing any
+                    # vector with missing values to a single '.' ensures seamless
+                    # execution.
+                    has_missing = np.any(ad == BCF_INT32_MISSING, axis=1)
+                    if has_missing.any():
+                        ad[has_missing, 0] = BCF_INT32_MISSING
+                        ad[has_missing, 1:] = BCF_INT32_VECTOR_END
+                        variant.set_format("AD", ad)
+            writer.write_record(variant)
+    finally:
+        writer.close()
+        vcf.close()
 
 
 def main() -> None:

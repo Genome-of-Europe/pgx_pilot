@@ -103,15 +103,11 @@ def aggregate_pgx_stats(
         w_genotypes = csv.writer(f_genotypes)
         w_phenotypes = csv.writer(f_phenotypes)
 
-        w_alleles.writerow(
-            ["Gene", "Group", "Allele", "Function", "AC", "AN", "AF"]
-        )
+        w_alleles.writerow(["Gene", "Group", "Allele", "Function", "AC", "AN", "AF"])
         w_genotypes.writerow(
             ["Gene", "Group", "Genotype", "Phenotype", "Count", "Frequency"]
         )
-        w_phenotypes.writerow(
-            ["Gene", "Group", "Phenotype", "Count", "Frequency"]
-        )
+        w_phenotypes.writerow(["Gene", "Group", "Phenotype", "Count", "Frequency"])
 
         for group in all_groups:
             # Subset samples for this group based on sample roster
@@ -133,9 +129,8 @@ def aggregate_pgx_stats(
             total_samples = len(sub_gt)
 
             # --- Phenotypes ---
-            pheno_counts = sub_ph["Phenotype"].value_counts().reset_index()
-            if "index" in pheno_counts.columns:
-                pheno_counts.columns = ["Phenotype", "count"]
+            pheno_counts = sub_ph["Phenotype"].value_counts(dropna=False).reset_index()
+            pheno_counts.columns = ["Phenotype", "count"]
 
             for _, row in pheno_counts.iterrows():
                 ph = row["Phenotype"]
@@ -145,7 +140,7 @@ def aggregate_pgx_stats(
 
             # --- Genotypes ---
             gt_counts = (
-                sub_gt.groupby(["Genotype", "Phenotype"])
+                sub_gt.groupby(["Genotype", "Phenotype"], dropna=False)
                 .size()
                 .reset_index(name="count")
             )
@@ -159,19 +154,26 @@ def aggregate_pgx_stats(
             # --- Alleles ---
             an = len(sub_al)
             al_counts = sub_al["Allele"].value_counts().reset_index()
-            if "index" in al_counts.columns:
-                al_counts.columns = ["Allele", "AC"]
-            else:
-                al_counts.columns = ["Allele", "count"]
-                al_counts.rename(columns={"count": "AC"}, inplace=True)
+            al_counts.columns = ["Allele", "AC"]
+
+            allele_functions = (
+                sub_al.dropna(subset=["Function"])
+                .drop_duplicates(subset=["Allele"])
+                .set_index("Allele")["Function"]
+                .to_dict()
+                if "Function" in sub_al.columns
+                else {}
+            )
 
             for _, row in al_counts.iterrows():
                 allele = row["Allele"]
                 ac = row["AC"]
-                try:
-                    function = pypgx.get_function(gene, allele)
-                except Exception:
-                    function = "Unknown"
+                function = allele_functions.get(allele)
+                if not function:
+                    try:
+                        function = pypgx.get_function(gene, allele)
+                    except Exception:
+                        function = "Unknown"
                 af = (ac / an) if an > 0 else 0.0
                 w_alleles.writerow([gene, group, allele, function, ac, an, af])
 

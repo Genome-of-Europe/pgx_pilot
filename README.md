@@ -95,12 +95,12 @@ Applied to population-level site records:
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `max_missing` | `0.1` | Maximum missingness fraction (uses male-specific missingness on chrY) |
-| `qual` | `None` | Minimum variant QUAL score (disabled by default) |
-| `qd` | `None` | Minimum QualByDepth (disabled by default) |
-| `mq` | `None` | Minimum RMS Mapping Quality (disabled by default) |
-| `fs` | `None` | Maximum FisherStrand score (disabled by default) |
-| `readpos` | `None` | Minimum ReadPosRankSum score (disabled by default) |
-| `hwe` | `None` | Minimum Hardy-Weinberg p-value (disabled by default) |
+| `qual` | `null` | Minimum variant QUAL score (disabled by default) |
+| `qd` | `null` | Minimum QualByDepth (disabled by default) |
+| `mq` | `null` | Minimum RMS Mapping Quality (disabled by default) |
+| `fs` | `null` | Maximum FisherStrand score (disabled by default) |
+| `readpos` | `null` | Minimum ReadPosRankSum score (disabled by default) |
+| `hwe` | `null` | Minimum Hardy-Weinberg p-value (disabled by default) |
 
 *Note: By default, minimal variant-level filtering is applied (`max_missing: 0.1`). Caller-specific filters (such as GATK hard filters `qual: 30.0`, `qd: 2.0`, `mq: 40.0`, `fs: 60.0`, `readpos: -8.0`, or `hwe: 1e-6`) can be enabled by specifying numeric thresholds in `config.yaml`.*
 

@@ -28,12 +28,12 @@ qc_thresholds:
   #fs: 60.0
   #readpos: -8.0
   #hwe: 1e-6
-  qual: None
-  qd: None
-  mq: None
-  fs: None
-  readpos: None
-  hwe: None      
+  qual: null
+  qd: null
+  mq: null
+  fs: null
+  readpos: null
+  hwe: null
   max_missing: 0.1
   # Genotype-level masking thresholds (used by bcftools +setGT in mask_genotypes)
   min_dp: 10 # Format DP (FMT/DP)
